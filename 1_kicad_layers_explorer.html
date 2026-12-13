@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-1.5 space-y-2.5 min-w-0">
+    <!-- Single compact layer selector bar -->
+    <div id="layer-bar" class="flex items-center gap-1 overflow-x-auto whitespace-nowrap pb-2 border-b border-[var(--card-border)]"></div>
+
+    <!-- Exploded Cross-Section + Layer Fact Sheet -->
+    <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-stretch">
+      <div class="sm:col-span-7 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2 flex flex-col justify-center min-w-0">
+        <canvas id="layerCanvas" width="430" height="225" class="w-full h-auto block rounded"></canvas>
+      </div>
+
+      <div class="sm:col-span-5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3 flex flex-col justify-between min-w-0 space-y-2">
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span id="l-code" class="text-xs font-mono font-bold px-1.5 py-0.5 rounded"></span>
+            <span id="l-real" class="text-xs font-semibold px-1.5 py-0.5 rounded"></span>
+          </div>
+          <h3 id="l-name" class="text-sm font-bold text-[var(--foreground)] leading-snug"></h3>
+          <p id="l-desc" class="text-xs text-[var(--muted-foreground)] leading-relaxed"></p>
+        </div>
+
+        <div class="pt-2 border-t border-[var(--card-border)] space-y-1">
+          <div class="text-xs font-semibold text-[var(--foreground)]">DRC Safety Rule:</div>
+          <div id="l-drc" class="text-xs leading-snug"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const LAYERS = [
+      {
+        id: "fcu",
+        pill: "F.Cu / B.Cu",
+        code: "F.Cu & B.Cu",
+        color: "#ef4444",
+        real: "REAL METAL",
+        isPhysical: true,
+        name: "Outer Copper Foil (Top & Bottom)",
+        desc: "35 µm (1 oz) solid copper foil etched into component solder pads, tracks, and power pours. F.Cu is Front (Red); B.Cu is Back (Blue).",
+        drc: "NEVER ignore F.Cu/B.Cu clearance errors! Touching copper of different nets causes a real electrical short circuit and burns parts.",
+        drcDanger: true
+      },
+      {
+        id: "incu",
+        pill: "In1 / In2.Cu",
+        code: "In1.Cu & In2.Cu",
+        color: "#22c55e",
+        real: "REAL METAL",
+        isPhysical: true,
+        name: "Inner Copper Planes (4-Layer Stack)",
+        desc: "Sandwiched inside the fiberglass board. In1.Cu is your solid GND shield & heat spreader; In2.Cu carries power pours (VS/+8V) and extra signals.",
+        drc: "NEVER ignore inner copper errors! Vias pass through these planes and need clearance rings so they don't short to GND.",
+        drcDanger: true
+      },
+      {
+        id: "mask",
+        pill: "F.Mask",
+        code: "F.Mask & B.Mask",
+        color: "#10b981",
+        real: "REAL COATING",
+        isPhysical: true,
+        name: "Solder Mask (Protective Paint)",
+        desc: "The green/black insulating lacquer covering copper traces to prevent shorts. Note: F.Mask is NEGATIVE—shapes drawn here are OPENINGS exposing bare copper pads!",
+        drc: "Automatic for pads. Never draw random shapes on F.Mask unless you intentionally want bare exposed copper.",
+        drcDanger: false
+      },
+      {
+        id: "paste",
+        pill: "F.Paste",
+        code: "F.Paste & B.Paste",
+        color: "#94a3b8",
+        real: "STENCIL FILE",
+        isPhysical: true,
+        name: "Solder Paste Stencil Openings",
+        desc: "Used only to laser-cut the stainless-steel SMD solder paste stencil for reflow assembly. Only SMD pads have F.Paste (through-hole pins do not).",
+        drc: "Managed automatically by SMD footprints—you rarely draw on this layer manually.",
+        drcDanger: false
+      },
+      {
+        id: "silk",
+        pill: "F.SilkS",
+        code: "F.Silkscreen",
+        color: "#eab308",
+        real: "REAL INK",
+        isPhysical: true,
+        name: "Silkscreen Legend (Printed Ink)",
+        desc: "Non-conductive white/yellow ink printed on top of Solder Mask for human labels (U1, R7, + / -, Pin-1 dots, logos).",
+        drc: "Cosmetic warnings only—ink printed over bare solder pads can flake off or interfere slightly with soldering, so nudge text off pads.",
+        drcDanger: false
+      },
+      {
+        id: "edge",
+        pill: "Edge.Cuts",
+        code: "Edge.Cuts",
+        color: "#f59e0b",
+        real: "CNC ROUTER CUT",
+        isPhysical: true,
+        name: "Physical Board Outline & Cutouts",
+        desc: "Tells the factory's CNC milling bit where to cut the FR-4 fiberglass sheet out of the manufacturing panel (must be a closed loop!).",
+        drc: "Critical mechanical boundary! Keep ordinary copper ≥0.25–0.30 mm away unless using intentional flush edge-solder pads like J2.",
+        drcDanger: true
+      },
+      {
+        id: "crtyd",
+        pill: "F.Courtyard",
+        code: "F.Courtyard",
+        color: "#ec4899",
+        real: "VIRTUAL ONLY",
+        isPhysical: false,
+        name: "3D Component Collision Box",
+        desc: "NEVER printed or cut on the PCB! Exists only inside KiCad to reserve 3D mechanical space for a part's plastic body (like J1's optional screw terminal).",
+        drc: "Safe to resize or exclude ONLY when you verify two parts won't physically collide in 3D (e.g., soldering wires to J1 instead of a bulky terminal).",
+        drcDanger: false
+      },
+      {
+        id: "fab",
+        pill: "F.Fab",
+        code: "F.Fab & User.*",
+        color: "#64748b",
+        real: "VIRTUAL DOCS",
+        isPhysical: false,
+        name: "Assembly Drawing & Notes",
+        desc: "Shows exact true-scale physical package outlines and reference text for PDF assembly sheets ( plus User.Comments like the blue 'edge' note on J1).",
+        drc: "Never sent to PCB etching machines—used purely for documentation and assembly diagrams.",
+        drcDanger: false
+      }
+    ];
+
+    let cur = 0;
+    let t = 0;
+    const bar = document.getElementById("layer-bar");
+    const canvas = document.getElementById("layerCanvas");
+    const ctx = canvas.getContext("2d");
+
+    LAYERS.forEach((L, idx) => {
+      const b = document.createElement("button");
+      b.textContent = L.pill;
+      b.className = "px-2 py-1 text-xs font-mono rounded border cursor-pointer transition-colors";
+      b.onclick = () => { cur = idx; updateUI(); };
+      bar.appendChild(b);
+    });
+
+    function updateUI() {
+      const L = LAYERS[cur];
+      const codeEl = document.getElementById("l-code");
+      codeEl.textContent = L.code;
+      codeEl.style.background = L.color + "26";
+      codeEl.style.color = L.color;
+
+      const realEl = document.getElementById("l-real");
+      realEl.textContent = L.real;
+      realEl.style.background = L.isPhysical ? "rgba(34,197,94,0.16)" : "rgba(236,72,153,0.16)";
+      realEl.style.color = L.isPhysical ? "#22c55e" : "#ec4899";
+
+      document.getElementById("l-name").textContent = L.name;
+      document.getElementById("l-desc").textContent = L.desc;
+
+      const drcEl = document.getElementById("l-drc");
+      drcEl.textContent = L.drc;
+      drcEl.style.color = L.drcDanger ? "var(--error)" : "var(--muted-foreground)";
+
+      Array.from(bar.children).forEach((btn, i) => {
+        if (i === cur) {
+          btn.style.background = "var(--primary)";
+          btn.style.color = "var(--primary-foreground)";
+          btn.style.borderColor = "var(--primary)";
+        } else {
+          btn.style.background = "var(--card)";
+          btn.style.color = "var(--muted-foreground)";
+          btn.style.borderColor = "var(--card-border)";
+        }
+      });
+    }
+
+    function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); ctx.stroke(); }
+
+    function drawSlab(y, h, fill, stroke, active, label, pulse) {
+      ctx.save();
+      const x = active ? 46 : 56;
+      const w = active ? 268 : 248;
+      ctx.globalAlpha = active ? 1.0 : 0.35;
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = active ? (pulse ? "#ffffff" : stroke) : stroke;
+      ctx.lineWidth = active ? 2.4 : 1;
+      rr(x, y, w, h, 3);
+
+      ctx.globalAlpha = active ? 1.0 : 0.55;
+      ctx.fillStyle = active ? stroke : "#94a3b8";
+      ctx.font = (active ? "bold " : "") + "11px monospace";
+      ctx.fillText(label, 324, y + h / 2 + 4);
+      ctx.restore();
+    }
+
+    function draw() {
+      const isLight = document.documentElement.classList.contains("light");
+      const bg = isLight ? "#f8fafc" : "#0e131a";
+      ctx.clearRect(0, 0, 430, 225);
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 430, 225);
+
+      const id = LAYERS[cur].id;
+      const pulse = Math.sin(t * 5) > 0;
+
+      // Virtual 3D Component + Courtyard floating at top
+      ctx.save();
+      const cyAct = id === "crtyd" || id === "fab";
+      ctx.globalAlpha = cyAct ? 1.0 : 0.32;
+      // 3D IC body (F.Fab)
+      ctx.fillStyle = "#334155"; ctx.strokeStyle = id === "fab" ? "#38bdf8" : "#64748b";
+      ctx.lineWidth = id === "fab" ? 2.2 : 1;
+      rr(130, 12, 100, 24, 3);
+      ctx.fillStyle = "#f8fafc"; ctx.font = "10px monospace";
+      ctx.fillText("3D IC Body (F.Fab)", 135, 27);
+
+      // Virtual Pink Courtyard keepout box around 3D body
+      ctx.strokeStyle = "#ec4899";
+      ctx.lineWidth = id === "crtyd" ? 2.6 : 1.2;
+      ctx.setLineDash([5, 3]);
+      ctx.lineDashOffset = -t * 16;
+      ctx.strokeRect(108, 6, 144, 35);
+      ctx.setLineDash([]);
+      ctx.fillStyle = id === "crtyd" ? "#ec4899" : "#94a3b8";
+      ctx.font = (id === "crtyd" ? "bold " : "") + "11px monospace";
+      ctx.fillText("F.Courtyard", 324, 26);
+      ctx.restore();
+
+      // Physical Stackup Slabs (Exploded Cross-Section)
+      drawSlab(47, 9, "#fde047", "#eab308", id === "silk", "F.SilkS (Ink)", pulse);
+      drawSlab(60, 9, "#cbd5e1", "#94a3b8", id === "paste", "F.Paste", pulse);
+      drawSlab(73, 11, "#059669", "#10b981", id === "mask", "F.Mask (Paint)", pulse);
+      drawSlab(88, 13, "#dc2626", "#ef4444", id === "fcu", "F.Cu (Copper)", pulse);
+
+      // FR-4 Prepreg 1
+      ctx.fillStyle = "rgba(180,140,70,0.22)"; ctx.fillRect(60, 103, 240, 10);
+
+      drawSlab(115, 13, "#16a34a", "#22c55e", id === "incu", "In1.Cu (GND)", pulse);
+
+      // Thick FR-4 Core
+      ctx.fillStyle = "rgba(180,140,70,0.32)"; ctx.fillRect(60, 130, 240, 20);
+      ctx.fillStyle = isLight ? "#78350f" : "#fcd34d"; ctx.globalAlpha = 0.65;
+      ctx.font = "10px sans-serif"; ctx.fillText("FR-4 Fiberglass Core (1.24 mm)", 108, 143);
+      ctx.globalAlpha = 1;
+
+      drawSlab(152, 13, "#9333ea", "#a855f7", id === "incu", "In2.Cu (Pwr)", pulse);
+
+      // FR-4 Prepreg 2
+      ctx.fillStyle = "rgba(180,140,70,0.22)"; ctx.fillRect(60, 167, 240, 10);
+
+      drawSlab(179, 13, "#2563eb", "#3b82f6", id === "fcu", "B.Cu (Copper)", pulse);
+      drawSlab(196, 11, "#059669", "#10b981", id === "mask", "B.Mask (Paint)", pulse);
+
+      // Edge.Cuts vertical CNC router cut lines on left & right of board!
+      ctx.save();
+      const ecAct = id === "edge";
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = ecAct ? 3.2 : 1.4;
+      ctx.globalAlpha = ecAct ? 1.0 : 0.45;
+      ctx.setLineDash([6, 3]);
+      if (ecAct) ctx.lineDashOffset = -t * 22;
+      ctx.beginPath();
+      ctx.moveTo(52, 44); ctx.lineTo(52, 214);
+      ctx.moveTo(308, 44); ctx.lineTo(308, 214);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (ecAct) {
+        ctx.fillStyle = "#f59e0b"; ctx.font = "bold 11px monospace";
+        ctx.fillText("← Edge.Cuts Mill →", 124, 221);
+      }
+      ctx.restore();
+    }
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      t += dt;
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    window.addEventListener("themechange", draw);
+    updateUI();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
